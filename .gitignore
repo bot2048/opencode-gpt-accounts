@@ -1,0 +1,2 @@
+# never commit saved logins
+*.json

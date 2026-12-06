@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Switch the ChatGPT (OpenAI) login used by OpenCode between saved accounts.
+set -euo pipefail
+
+OC=${OPENCODE_BIN:-$HOME/.opencode/bin/opencode}
+AUTH=$HOME/.local/share/opencode/auth.json
+STORE=$HOME/.local/share/opencode/gpt-accounts
+CURRENT=$STORE/.current
+
+mkdir -p "$STORE"; chmod 700 "$STORE"
+
+current() { [ -f "$CURRENT" ] && cat "$CURRENT" || echo "(unnamed)"; }
+
+names() { ls "$STORE" 2>/dev/null | grep '\.json$' | sed 's/\.json$//' || true; }
+
+save_as() {
+  [ -f "$AUTH" ] || { echo "No login to save."; return 1; }
+  cp "$AUTH" "$STORE/$1.json"; chmod 600 "$STORE/$1.json"
+  echo "$1" > "$CURRENT"
+  echo "Saved current login as '$1'."
+}
+
+# Re-save the active account first: OpenCode refreshes tokens, so the old copy can go stale.
+resave_current() {
+  local n; n=$(current)
+  if [ "$n" != "(unnamed)" ] && [ -f "$AUTH" ]; then save_as "$n" >/dev/null; fi
+}
+
+ask_name() {
+  local n=""
+  while [ -z "$n" ]; do read -rp "Account name (e.g. work2): " n; n=${n//[^A-Za-z0-9._-]/}; done
+  echo "$n"
+}
+
+do_save_logout() {
+  local n; n=$(current)
+  if [ "$n" = "(unnamed)" ]; then n=$(ask_name); fi
+  save_as "$n"
+  "$OC" auth logout openai || true
+  rm -f "$CURRENT"
+  echo "Logged out."
+}
+
+do_switch() {
+  mapfile -t list < <(names)
+  [ ${#list[@]} -gt 0 ] || { echo "No saved accounts yet."; return; }
+  resave_current
+  local i=1; for n in "${list[@]}"; do echo "  $i) $n"; i=$((i+1)); done
+  read -rp "Pick a number: " k
+  [[ "$k" =~ ^[0-9]+$ ]] && [ "$k" -ge 1 ] && [ "$k" -le ${#list[@]} ] || { echo "Invalid choice."; return; }
+  local n=${list[$((k-1))]}
+  cp "$STORE/$n.json" "$AUTH"; chmod 600 "$AUTH"
+  echo "$n" > "$CURRENT"
+  echo "Now using '$n'."
+}
+
+do_add() {
+  resave_current
+  "$OC" auth logout openai >/dev/null 2>&1 || true
+  rm -f "$CURRENT"
+  echo "Choose OpenAI -> ChatGPT Plus/Pro and sign in with the new account in the browser."
+  "$OC" auth login
+  save_as "$(ask_name)"
+}
+
+do_delete() {
+  mapfile -t list < <(names)
+  [ ${#list[@]} -gt 0 ] || { echo "No saved accounts."; return; }
+  local i=1; for n in "${list[@]}"; do echo "  $i) $n"; i=$((i+1)); done
+  read -rp "Delete which number: " k
+  [[ "$k" =~ ^[0-9]+$ ]] && [ "$k" -ge 1 ] && [ "$k" -le ${#list[@]} ] || { echo "Invalid choice."; return; }
+  rm -f "$STORE/${list[$((k-1))]}.json"; echo "Deleted '${list[$((k-1))]}' (the live login is unchanged)."
+}
+
+while true; do
+  echo
+  echo "Current account: $(current)    Saved: $(names | tr '\n' ' ')"
+  echo "  1) Switch to a saved account"
+  echo "  2) Add a new account (log in)"
+  echo "  3) Save current under a name"
+  echo "  4) Save current and log out"
+  echo "  5) Delete a saved account"
+  echo "  q) Quit"
+  read -rp "> " c
+  case "$c" in
+    1) do_switch ;;
+    2) do_add ;;
+    3) save_as "$(ask_name)" ;;
+    4) do_save_logout ;;
+    5) do_delete ;;
+    q|Q) exit 0 ;;
+    *) echo "?" ;;
+  esac
+done
